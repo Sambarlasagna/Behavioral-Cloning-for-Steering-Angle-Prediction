@@ -1,126 +1,72 @@
-# 🚗 End-to-End Autonomous Steering using Behavioral Cloning
+# Autonomous Steering with Vision Transformers & LSTM
 
-This project implements an end-to-end vision-based autonomous steering system using behavioral cloning. A deep learning model learns to predict continuous steering angles directly from monocular road images by imitating human driving behavior.
+End-to-end vision-based steering prediction comparing a **NVIDIA Behavioral Cloning CNN**, a **single-frame Vision Transformer (`vit_tiny_patch16_224`)**, and a **temporal ViT + LSTM** sequence model—evaluated on seen driving logs, an unseen Forest track, temporal smoothness (jitter/jerk), and real-time GPU latency.
 
-The project is inspired by NVIDIA’s end-to-end self-driving car architecture and is implemented entirely in PyTorch.
+---
 
-# 📌 Project Overview
+## Key Findings (RTX 3050 Laptop GPU)
 
-Traditional autonomous driving pipelines split perception, planning, and control into separate modules. In contrast, this project follows an end-to-end learning approach, where a neural network maps raw camera input directly to steering commands.
+| Model | Params | Val MSE (Track 1) | Track 1 Jitter / Jerk | Unseen Forest MAE | Forest Jitter / Jerk | Latency (FPS) |
+|---|---:|---:|---:|---:|---:|---:|
+| **NVIDIA CNN v1** | 484K | — | `0.0183` / `0.0195` | `0.3037` | `0.0467` / `0.0517` | 869.7 FPS |
+| **NVIDIA CNN v2** *(3-cam + aug + dropout)* | 484K | `0.03584` | `0.0179` / `0.0185` | `0.3031` | `0.0432` / `0.0480` | 470.8 FPS |
+| **ViT (1-frame)** *(ImageNet pretrained)* | 5.54M | `0.01834` | `0.0292` / `0.0447` | `0.2892` | `0.0724` / `0.1053` | 50.7 FPS |
+| **ViT + LSTM (5-frame)** *(Temporal)* | 5.70M | **`0.01296`** | **`0.0141` / `0.0185`** | **`0.2854`** | **`0.0419` / `0.0553`** | 47.9 FPS |
 
-The model is trained on the Udacity Self-Driving Car Dataset, which consists of front-facing camera images paired with steering angles recorded from a human driver.
+- **29% lower validation MSE** for **ViT + LSTM** (`0.01296`) compared to single-frame ViT (`0.01834`) on a chronological holdout split.
+- **2× smoother steering**: Adding the LSTM over a 5-frame sliding window cuts frame-to-frame jitter from `0.0292 → 0.0141` on Track 1 and `0.0724 → 0.0419` on the unseen Forest track.
+- **Real-time capable**: Runs at **47.9 FPS** (`20.90 ms/frame`) with mixed precision (`AMP`), comfortably above the Udacity simulator's 20 FPS telemetry rate.
 
-# 🧠 Key Features
+---
 
-End-to-end steering angle prediction from raw RGB images
+## Visual Comparison
 
-NVIDIA-style CNN architecture for behavioral cloning
+### Steering Predictions vs. Ground Truth (Unseen Forest Track)
+![Steering Trace](assets/steering_trace.png)
 
-Custom image preprocessing and data augmentation
+### Accuracy & Temporal Smoothness Ablation
+![Model Ablation](assets/model_ablation.png)
 
-Offline closed-loop video inference for qualitative evaluation
+---
 
-Steering visualization using arrow overlay
+## Architecture & Pipeline
 
-Temporal smoothing to reduce steering jitter
+- **Data Engineering (`src/data.py`)**:
+  - Sky/hood ROI cropping (`[60:135]`), steering histogram balancing, 3-camera recovery offsets (`left +0.2`, `right -0.2`), and Albumentations photometric/affine augmentations.
+  - Chronological train/validation splitting before sequence windowing to prevent temporal data leakage.
+- **Models (`src/models/`)**:
+  - `NvidiaModel` (`nvidia_cnn.py`): 4-layer strided CNN + MLP regression head.
+  - `ViTSteering` (`vit_steering.py`): Pretrained `timm` `vit_tiny_patch16_224` + LayerNorm/GELU regression head.
+  - `ViTLSTMSteering` (`vit_lstm.py`): Shared ViT encoder over `T=5` frames → `nn.LSTM(192, 128)` → steering head.
+- **Explainability & Telemetry HUD (`src/visualize.py`)**:
+  - Generates `videos/comparison_hud.mp4` with live multi-model steering gauges, rolling steering-angle traces, and a **ViT last-layer CLS self-attention heatmap** overlaid on the road.
+- **Closed-Loop Simulator Control (`src/drive_sim.py`)**:
+  - Socket.IO server (`localhost:4567`) for real-time autonomous driving in the Udacity Self-Driving Car Simulator.
 
-# 🗂 Dataset
+---
 
-Source: Udacity Self-Driving Car Simulator Dataset
+## How to Run
 
-Input: Front-facing camera images
+### 1. Train & Evaluate
+```powershell
+# NVIDIA CNN baseline (3-camera + balancing + augmentations)
+python -u -m src.train --epochs 15
 
-Label: Continuous steering angle
+# Single-frame Vision Transformer
+python -u -m src.train_vit --arch vit --epochs 6 --batch-size 32
 
-Only center camera images are used for training and evaluation.
+# Temporal ViT + LSTM (5-frame sliding window)
+python -u -m src.train_vit --arch vit_lstm --seq-len 5 --epochs 4 --batch-size 12
+```
 
-# 🏗 Model Architecture
-NVIDIA End-to-End CNN
+### 2. Generate Plots & HUD + ViT Attention Video
+```powershell
+python -u -m src.visualize
+```
+Outputs `assets/steering_trace.png`, `assets/model_ablation.png`, and `videos/comparison_hud.mp4`.
 
-Convolutional layers for spatial feature extraction
-
-Fully connected layers for regression
-
-ELU activations
-
-Mean Squared Error (MSE) loss
-
-The model directly predicts a real-valued steering angle for each input frame.
-
-# 🧪 Training Details
-
-Framework: PyTorch
-
-Loss Function: Mean Squared Error (MSE)
-
-Optimizer: Adam
-
-Image preprocessing:
-
-Cropping (remove sky and dashboard)
-
-Color conversion (RGB → YUV)
-
-Gaussian blur
-
-Resizing to (66 × 200)
-
-Normalization
-
-# 🎥 Evaluation Method
-
-1. Quantitative Evaluation
-
-Validation loss (MSE) computed on held-out data
-
-Steering prediction compared with ground truth
-
-2. Qualitative Evaluation (Offline Closed-Loop Inference)
-
-Udacity driving frames are converted into a continuous video
-
-The trained model predicts steering angles frame-by-frame
-
-Steering decisions are visualized using an arrow overlay
-
-Temporal smoothing is applied to improve stability
-
-This evaluation demonstrates how the learned policy would behave if deployed in control.
-
-# 📊 Results
-
-The model successfully learns road curvature and lane-following behavior
-
-Steering predictions are smooth and consistent on straight roads and curves
-
-Offline video inference shows stable autonomous steering decisions
-
-# ⚠️ Limitations
-
-The evaluation is offline (video-based), not real-time closed-loop control
-
-The model relies on imitation learning and inherits biases from human driving data
-
-Performance may degrade under unseen conditions (night driving, heavy traffic)
-
-# 🚀 Future Work
-
-Reintroduce dropout layers for improved generalization
-
-Compare with a ViT + LSTM architecture for temporal modeling
-
-Add steering stability metrics (jerk, variance)
-
-Extend to reinforcement learning or simulation-based control
-
-# 🛠 Tech Stack
-
-- Python
-
-- PyTorch
-
-- OpenCV
-
-- NumPy
-
-- Matplotlib
+### 3. Live Closed-Loop Driving (Udacity Simulator)
+Start the Python Socket.IO server, then launch the Udacity Simulator in **Autonomous Mode**:
+```powershell
+python -u -m src.drive_sim --arch vit_lstm --target-speed 18
+```
