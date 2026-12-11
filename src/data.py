@@ -1,4 +1,6 @@
 import os
+import random
+import albumentations as A
 import cv2
 import numpy as np
 import pandas as pd
@@ -7,6 +9,17 @@ from torch.utils.data import Dataset
 
 
 COLUMNS = ["center", "left", "right", "steering", "throttle", "reverse", "speed"]
+
+_AUG_TRANSFORM = A.Compose(
+    [
+        A.Affine(
+            scale=(0.95, 1.15),
+            translate_percent={"x": (-0.08, 0.08), "y": (-0.04, 0.04)},
+            p=0.5,
+        ),
+        A.RandomBrightnessContrast(brightness_limit=0.25, contrast_limit=0.25, p=0.6),
+    ]
+)
 
 
 def preprocess_nvidia_bgr(img_bgr: np.ndarray) -> np.ndarray:
@@ -32,13 +45,62 @@ def load_driving_log(data_dir: str) -> pd.DataFrame:
     return df
 
 
+def balance_steering_df(
+    df: pd.DataFrame, num_bins: int = 25, max_per_bin: int = 400, seed: int = 42
+) -> pd.DataFrame:
+    """Downsample over-represented steering bins (especially 0.0 straight driving)."""
+    rng = np.random.default_rng(seed)
+    _, bins = np.histogram(df["steering"].values, bins=num_bins)
+    keep_indices = []
+
+    for j in range(num_bins):
+        low, high = bins[j], bins[j + 1]
+        if j == num_bins - 1:
+            mask = (df["steering"] >= low) & (df["steering"] <= high)
+        else:
+            mask = (df["steering"] >= low) & (df["steering"] < high)
+        idx = df.index[mask].to_numpy()
+        if len(idx) > max_per_bin:
+            idx = rng.choice(idx, size=max_per_bin, replace=False)
+        keep_indices.append(idx)
+
+    balanced = df.loc[np.concatenate(keep_indices)].sample(frac=1.0, random_state=seed)
+    return balanced.reset_index(drop=True)
+
+
+def expand_multi_camera_samples(df: pd.DataFrame, correction: float = 0.2):
+    """Expand each log row into (center, left + correction, right - correction) samples."""
+    paths, steerings = [], []
+    for _, row in df.iterrows():
+        s = float(row["steering"])
+        paths.extend([row["center"], row["left"], row["right"]])
+        steerings.extend([s, s + correction, s - correction])
+    return np.array(paths), np.array(steerings, dtype=np.float32)
+
+
+def augment_bgr(img_bgr: np.ndarray, steering: float):
+    """Apply photometric/geometric augmentations and random horizontal flip."""
+    img = _AUG_TRANSFORM(image=img_bgr)["image"]
+    if random.random() < 0.5:
+        img = cv2.flip(img, 1)
+        steering = -steering
+    return img, float(steering)
+
+
 class SteeringDataset(Dataset):
     """Single-frame dataset returning (C, H, W) tensor and scalar steering target."""
 
-    def __init__(self, image_paths, steerings, preprocess_fn=preprocess_nvidia_bgr):
+    def __init__(
+        self,
+        image_paths,
+        steerings,
+        preprocess_fn=preprocess_nvidia_bgr,
+        augment: bool = False,
+    ):
         self.image_paths = list(image_paths)
         self.steerings = np.asarray(steerings, dtype=np.float32)
         self.preprocess_fn = preprocess_fn
+        self.augment = augment
 
     def __len__(self) -> int:
         return len(self.image_paths)
@@ -47,7 +109,11 @@ class SteeringDataset(Dataset):
         img = cv2.imread(self.image_paths[idx])
         if img is None:
             raise FileNotFoundError(f"Could not read image: {self.image_paths[idx]}")
+
+        steering = float(self.steerings[idx])
+        if self.augment:
+            img, steering = augment_bgr(img, steering)
+
         img = self.preprocess_fn(img)
         img = np.transpose(img, (2, 0, 1))  # HWC -> CHW
-        return torch.from_numpy(img), torch.tensor(self.steerings[idx], dtype=torch.float32)
-
+        return torch.from_numpy(img), torch.tensor(steering, dtype=torch.float32)
