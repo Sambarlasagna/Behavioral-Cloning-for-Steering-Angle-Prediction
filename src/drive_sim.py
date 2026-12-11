@@ -21,11 +21,13 @@ def build_server(model, arch: str, device: torch.device, seq_len: int, target_sp
     app.wsgi_app = socketio.WSGIApp(sio, app.wsgi_app)
 
     frame_buf = deque(maxlen=seq_len)
+    state = {"has_moved": False, "stuck_frames": 0, "recover_frames": 0, "recover_steer": 0.0}
 
     @sio.on("connect")
     def connect(sid, environ):
         print(f"[SIM] Connected: {sid}", flush=True)
         frame_buf.clear()
+        state.update({"has_moved": False, "stuck_frames": 0, "recover_frames": 0, "recover_steer": 0.0})
         sio.emit("steer", data={"steering_angle": "0", "throttle": "0"})
 
     @sio.on("telemetry")
@@ -59,8 +61,31 @@ def build_server(model, arch: str, device: torch.device, seq_len: int, target_sp
                 steering = float(model(t).item())
 
         steering = float(np.clip(steering, -1.0, 1.0))
-        throttle = float(np.clip(1.0 - (speed / target_speed), -0.2, 0.5))
-        print(f"steer={steering:+.4f} | throttle={throttle:+.3f} | speed={speed:.1f}", flush=True)
+        if speed > 2.0:
+            state["has_moved"] = True
+
+        # Stuck-recovery state machine: if wedged against a wall, reverse and counter-steer
+        if state["recover_frames"] > 0:
+            state["recover_frames"] -= 1
+            steering = state["recover_steer"]
+            throttle = -0.5
+            mode = "RECOVER"
+        elif state["has_moved"] and speed < 0.8:
+            state["stuck_frames"] += 1
+            if state["stuck_frames"] >= 25:
+                state["recover_frames"] = 25
+                state["stuck_frames"] = 0
+                state["recover_steer"] = -float(np.sign(steering)) if abs(steering) > 0.05 else -0.5
+            effective_target = max(6.0, target_speed * (1.0 - 0.55 * abs(steering)))
+            throttle = float(np.clip(1.0 - (speed / effective_target), -0.2, 0.5))
+            mode = "DRIVE"
+        else:
+            state["stuck_frames"] = 0
+            effective_target = max(6.0, target_speed * (1.0 - 0.55 * abs(steering)))
+            throttle = float(np.clip(1.0 - (speed / effective_target), -0.2, 0.5))
+            mode = "DRIVE"
+
+        print(f"[{mode}] steer={steering:+.4f} | throttle={throttle:+.3f} | speed={speed:.1f}", flush=True)
         sio.emit("steer", data={"steering_angle": str(steering), "throttle": str(throttle)})
 
     return app
