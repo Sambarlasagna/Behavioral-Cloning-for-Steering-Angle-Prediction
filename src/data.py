@@ -46,7 +46,7 @@ def preprocess_vit_bgr(img_bgr: np.ndarray, img_size: int = 224) -> np.ndarray:
     return img
 
 
-def load_driving_log(data_dir: str) -> pd.DataFrame:
+def load_driving_log(data_dir: str, min_speed: float = 0.0, drop_reverse: bool = False) -> pd.DataFrame:
     """Load driving_log.csv from data_dir and resolve image paths relative to data_dir/IMG."""
     csv_path = os.path.join(data_dir, "driving_log.csv")
     df = pd.read_csv(csv_path, names=COLUMNS)
@@ -56,7 +56,13 @@ def load_driving_log(data_dir: str) -> pd.DataFrame:
             lambda p: os.path.join(img_dir, os.path.basename(p.strip().replace("\\", "/")))
         )
     df["steering"] = df["steering"].astype(np.float32)
-    return df
+    df["speed"] = df["speed"].astype(np.float32)
+    df["reverse"] = df["reverse"].astype(np.float32)
+    if min_speed > 0.0:
+        df = df[df["speed"] >= min_speed]
+    if drop_reverse:
+        df = df[df["reverse"] <= 0.01]
+    return df.reset_index(drop=True)
 
 
 def balance_steering_df(
@@ -92,9 +98,26 @@ def expand_multi_camera_samples(df: pd.DataFrame, correction: float = 0.2):
     return np.array(paths), np.array(steerings, dtype=np.float32)
 
 
+def add_random_shadow_bgr(img_bgr: np.ndarray) -> np.ndarray:
+    """Overlay a random half-plane shadow to simulate tree/building shadows."""
+    h, w, _ = img_bgr.shape
+    x1, x2 = random.randint(0, w), random.randint(0, w)
+    xm = np.mgrid[0:h, 0:w][1]
+    ym = np.mgrid[0:h, 0:w][0]
+    mask = np.zeros((h, w), dtype=np.uint8)
+    mask[(ym - 0) * (x2 - x1) - (h - 0) * (xm - x1) > 0] = 1
+    out = img_bgr.astype(np.float32)
+    factor = random.uniform(0.45, 0.75)
+    side = random.choice([0, 1])
+    out[mask == side] *= factor
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 def augment_bgr(img_bgr: np.ndarray, steering: float):
     """Apply photometric/geometric augmentations and random horizontal flip."""
     img = _AUG_TRANSFORM(image=img_bgr)["image"]
+    if random.random() < 0.4:
+        img = add_random_shadow_bgr(img)
     if random.random() < 0.5:
         img = cv2.flip(img, 1)
         steering = -steering
@@ -169,6 +192,7 @@ class SequenceSteeringDataset(Dataset):
     def __getitem__(self, idx: int):
         win_paths, steering = self.windows[idx]
         do_flip = self.augment and (random.random() < 0.5)
+        do_shadow = self.augment and (random.random() < 0.4)
         if do_flip:
             steering = -steering
 
@@ -179,6 +203,8 @@ class SequenceSteeringDataset(Dataset):
                 raise FileNotFoundError(f"Could not read image: {p}")
             if self.augment:
                 img = _AUG_TRANSFORM(image=img)["image"]
+            if do_shadow:
+                img = add_random_shadow_bgr(img)
             if do_flip:
                 img = cv2.flip(img, 1)
             img = self.preprocess_fn(img)

@@ -5,7 +5,7 @@ import time
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader
+from torch.utils.data import ConcatDataset, DataLoader
 
 from src.data import (
     SequenceSteeringDataset,
@@ -118,8 +118,9 @@ def main():
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--backbone-lr", type=float, default=1e-4)
     parser.add_argument("--head-lr", type=float, default=5e-4)
-    parser.add_argument("--track-dir", default="track")
+    parser.add_argument("--track-dirs", nargs="+", default=["track"])
     parser.add_argument("--forest-dir", default="track/forest")
+    parser.add_argument("--min-speed", type=float, default=0.5)
     parser.add_argument("--save-path", default=None)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -128,26 +129,40 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp = device.type == "cuda"
     save_path = args.save_path or f"models/{args.arch}.pth"
-    print(f"Arch: {args.arch} | Backbone: {args.backbone} | Device: {device} | AMP: {use_amp}", flush=True)
+    print(f"Arch: {args.arch} | Backbone: {args.backbone} | Tracks: {args.track_dirs} | Device: {device} | AMP: {use_amp}", flush=True)
 
-    # Chronological 80/20 split so sequence windows never leak between train and val
-    raw_df = load_driving_log(args.track_dir)
-    split_idx = int(len(raw_df) * 0.8)
-    train_df = raw_df.iloc[:split_idx].reset_index(drop=True)
-    val_df = raw_df.iloc[split_idx:].reset_index(drop=True)
+    # Chronological 80/20 split per track so sequence windows never cross tracks or leak
+    train_datasets, val_datasets = [], []
+    for tdir in args.track_dirs:
+        raw_df = load_driving_log(tdir, min_speed=args.min_speed, drop_reverse=True)
+        split_idx = int(len(raw_df) * 0.8)
+        train_df = raw_df.iloc[:split_idx].reset_index(drop=True)
+        val_df = raw_df.iloc[split_idx:].reset_index(drop=True)
+
+        if args.arch == "vit":
+            X_tr, y_tr = expand_multi_camera_samples(train_df, correction=0.2)
+            train_datasets.append(SteeringDataset(X_tr, y_tr, preprocess_fn=preprocess_vit_bgr, augment=True))
+            val_datasets.append(
+                SteeringDataset(val_df["center"].values, val_df["steering"].values, preprocess_fn=preprocess_vit_bgr, augment=False)
+            )
+        else:
+            train_datasets.append(
+                SequenceSteeringDataset(
+                    train_df, seq_len=args.seq_len, preprocess_fn=preprocess_vit_bgr, use_multi_cam=True, augment=True
+                )
+            )
+            val_datasets.append(
+                SequenceSteeringDataset(
+                    val_df, seq_len=args.seq_len, preprocess_fn=preprocess_vit_bgr, use_multi_cam=False, augment=False
+                )
+            )
+
+    train_ds = ConcatDataset(train_datasets)
+    val_ds = ConcatDataset(val_datasets)
 
     if args.arch == "vit":
-        X_train, y_train = expand_multi_camera_samples(train_df, correction=0.2)
-        train_ds = SteeringDataset(X_train, y_train, preprocess_fn=preprocess_vit_bgr, augment=True)
-        val_ds = SteeringDataset(val_df["center"].values, val_df["steering"].values, preprocess_fn=preprocess_vit_bgr, augment=False)
         model = ViTSteering(backbone_name=args.backbone, pretrained=True).to(device)
     else:
-        train_ds = SequenceSteeringDataset(
-            train_df, seq_len=args.seq_len, preprocess_fn=preprocess_vit_bgr, use_multi_cam=True, augment=True
-        )
-        val_ds = SequenceSteeringDataset(
-            val_df, seq_len=args.seq_len, preprocess_fn=preprocess_vit_bgr, use_multi_cam=False, augment=False
-        )
         model = ViTLSTMSteering(backbone_name=args.backbone, pretrained=True).to(device)
 
     print(f"Train samples: {len(train_ds)} | Val samples: {len(val_ds)} | Params: {sum(p.numel() for p in model.parameters()):,}", flush=True)
@@ -189,7 +204,7 @@ def main():
 
     print("\n--- Best Checkpoint Evaluation ---", flush=True)
     model.load_state_dict(torch.load(save_path, map_location=device, weights_only=True))
-    for name, path in [("Track 1 (all)", args.track_dir), ("Forest (unseen)", args.forest_dir)]:
+    for name, path in [("Track 1 (all)", args.track_dirs[0]), ("Forest (held-out)", args.forest_dir)]:
         m = evaluate_vit_dataset(model, path, args.arch, args.seq_len, device, args.batch_size, use_amp)
         print(
             f"[{name}] n={m['samples']} | MSE={m['mse']:.5f} | RMSE={m['rmse']:.4f} | "
