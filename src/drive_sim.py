@@ -4,6 +4,8 @@ from collections import deque
 from io import BytesIO
 import cv2
 from flask import Flask
+from gevent import pywsgi
+from geventwebsocket.handler import WebSocketHandler
 import numpy as np
 from PIL import Image
 import socketio
@@ -14,7 +16,7 @@ from src.models import NvidiaModel, ViTLSTMSteering, ViTSteering
 
 
 def build_server(model, arch: str, device: torch.device, seq_len: int, target_speed: float):
-    sio = socketio.Server(async_mode="threading", cors_allowed_origins="*")
+    sio = socketio.Server(async_mode="gevent", cors_allowed_origins="*")
     app = Flask(__name__)
     app.wsgi_app = socketio.WSGIApp(sio, app.wsgi_app)
 
@@ -92,7 +94,8 @@ def main():
     print(f"[READY] Loaded {args.arch} from {ckpt} on {device}. Listening on port {args.port}...")
 
     app = build_server(model, args.arch, device, args.seq_len, args.target_speed)
-    app.run(host="0.0.0.0", port=args.port, threaded=True)
+    server = pywsgi.WSGIServer(("0.0.0.0", args.port), app, handler_class=WebSocketHandler)
+    server.serve_forever()
 
 
 if __name__ == "__main__":
