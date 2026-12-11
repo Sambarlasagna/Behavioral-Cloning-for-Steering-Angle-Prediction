@@ -68,12 +68,14 @@ def build_server(model, arch: str, device: torch.device, seq_len: int, target_sp
         if state["recover_frames"] > 0:
             state["recover_frames"] -= 1
             steering = state["recover_steer"]
-            throttle = -0.5
+            throttle = -0.8
             mode = "RECOVER"
+            if state["recover_frames"] == 0:
+                frame_buf.clear()  # drop old wall-facing frames from LSTM memory
         elif state["has_moved"] and speed < 0.8:
             state["stuck_frames"] += 1
-            if state["stuck_frames"] >= 25:
-                state["recover_frames"] = 25
+            if state["stuck_frames"] >= 20:
+                state["recover_frames"] = 45
                 state["stuck_frames"] = 0
                 state["recover_steer"] = -float(np.sign(steering)) if abs(steering) > 0.05 else -0.5
             effective_target = max(6.0, target_speed * (1.0 - 0.55 * abs(steering)))
