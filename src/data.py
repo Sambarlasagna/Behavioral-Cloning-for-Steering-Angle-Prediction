@@ -37,8 +37,8 @@ def preprocess_nvidia_bgr(img_bgr: np.ndarray) -> np.ndarray:
 
 
 def preprocess_vit_bgr(img_bgr: np.ndarray, img_size: int = 224) -> np.ndarray:
-    """Crop sky/hood, convert BGR->RGB, resize to (224, 224), and apply ImageNet norm."""
-    img = img_bgr[60:135, :, :]
+    """Crop distant horizon/switchbacks and hood ([75:135]), BGR->RGB, resize, ImageNet norm."""
+    img = img_bgr[75:135, :, :]
     img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     img = cv2.resize(img, (img_size, img_size))
     img = img.astype(np.float32) / 255.0

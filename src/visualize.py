@@ -182,10 +182,10 @@ def render_hud_video(
             # attn: (seq_len, heads, 197, 197) -> take last frame, mean over heads, CLS->patches
             cls_attn = attn[-1].mean(dim=0)[0, 1:].reshape(14, 14).cpu().numpy()
             cls_attn = (cls_attn - cls_attn.min()) / (cls_attn.max() - cls_attn.min() + 1e-8)
-            heatmap = cv2.resize(cls_attn, (w * scale, (135 - 60) * scale))
+            heatmap = cv2.resize(cls_attn, (w * scale, (135 - 75) * scale))
             heatmap_u8 = np.uint8(255 * heatmap)
             heatmap_color = cv2.applyColorMap(heatmap_u8, cv2.COLORMAP_JET)
-            y1, y2 = 60 * scale, 135 * scale
+            y1, y2 = 75 * scale, 135 * scale
             vis_top[y1:y2, :] = cv2.addWeighted(vis_top[y1:y2, :], 0.65, heatmap_color, 0.35, 0)
 
         # Steering gauges
