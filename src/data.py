@@ -22,6 +22,10 @@ _AUG_TRANSFORM = A.Compose(
 )
 
 
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+
 def preprocess_nvidia_bgr(img_bgr: np.ndarray) -> np.ndarray:
     """Crop sky/hood, convert BGR->YUV, blur, resize to (200, 66), and scale to [0, 1]."""
     img = img_bgr[60:135, :, :]
@@ -29,6 +33,16 @@ def preprocess_nvidia_bgr(img_bgr: np.ndarray) -> np.ndarray:
     img = cv2.GaussianBlur(img, (3, 3), 0)
     img = cv2.resize(img, (200, 66))
     img = img.astype(np.float32) / 255.0
+    return img
+
+
+def preprocess_vit_bgr(img_bgr: np.ndarray, img_size: int = 224) -> np.ndarray:
+    """Crop sky/hood, convert BGR->RGB, resize to (224, 224), and apply ImageNet norm."""
+    img = img_bgr[60:135, :, :]
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    img = cv2.resize(img, (img_size, img_size))
+    img = img.astype(np.float32) / 255.0
+    img = (img - IMAGENET_MEAN) / IMAGENET_STD
     return img
 
 
@@ -117,3 +131,58 @@ class SteeringDataset(Dataset):
         img = self.preprocess_fn(img)
         img = np.transpose(img, (2, 0, 1))  # HWC -> CHW
         return torch.from_numpy(img), torch.tensor(steering, dtype=torch.float32)
+
+
+class SequenceSteeringDataset(Dataset):
+    """Sliding-window sequence dataset returning (T, C, H, W) tensor and steering at frame t."""
+
+    def __init__(
+        self,
+        df: pd.DataFrame,
+        seq_len: int = 5,
+        preprocess_fn=preprocess_vit_bgr,
+        use_multi_cam: bool = False,
+        cam_correction: float = 0.2,
+        augment: bool = False,
+    ):
+        self.seq_len = seq_len
+        self.preprocess_fn = preprocess_fn
+        self.augment = augment
+
+        # Build contiguous windows (idx - seq_len + 1 ... idx) per camera stream
+        self.windows = []
+        cameras = [("center", 0.0)]
+        if use_multi_cam:
+            cameras.extend([("left", cam_correction), ("right", -cam_correction)])
+
+        for cam_col, offset in cameras:
+            paths = df[cam_col].tolist()
+            steers = df["steering"].to_numpy(dtype=np.float32)
+            for end_idx in range(seq_len - 1, len(paths)):
+                win_paths = paths[end_idx - seq_len + 1 : end_idx + 1]
+                target = float(steers[end_idx] + offset)
+                self.windows.append((win_paths, target))
+
+    def __len__(self) -> int:
+        return len(self.windows)
+
+    def __getitem__(self, idx: int):
+        win_paths, steering = self.windows[idx]
+        do_flip = self.augment and (random.random() < 0.5)
+        if do_flip:
+            steering = -steering
+
+        frames = []
+        for p in win_paths:
+            img = cv2.imread(p)
+            if img is None:
+                raise FileNotFoundError(f"Could not read image: {p}")
+            if self.augment:
+                img = _AUG_TRANSFORM(image=img)["image"]
+            if do_flip:
+                img = cv2.flip(img, 1)
+            img = self.preprocess_fn(img)
+            frames.append(np.transpose(img, (2, 0, 1)))  # HWC -> CHW
+
+        seq_arr = np.stack(frames, axis=0)  # (T, C, H, W)
+        return torch.from_numpy(seq_arr), torch.tensor(steering, dtype=torch.float32)
