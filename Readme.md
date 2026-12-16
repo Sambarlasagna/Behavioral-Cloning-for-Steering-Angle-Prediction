@@ -12,9 +12,10 @@ End-to-end vision-based steering prediction comparing a **NVIDIA Behavioral Clon
 | **NVIDIA CNN v2** *(3-cam + aug + dropout)* | 484K | `0.03584` | `0.0179` / `0.0185` | `0.3031` | `0.0432` / `0.0480` | 470.8 FPS |
 | **ViT (1-frame)** *(ImageNet pretrained)* | 5.54M | `0.01834` | `0.0292` / `0.0447` | `0.2892` | `0.0724` / `0.1053` | 50.7 FPS |
 | **ViT + LSTM (Track 1 only)** *(5-frame)* | 5.70M | **`0.01296`** | `0.0141` / `0.0185` | `0.2854` | `0.0419` / `0.0553` | 47.9 FPS |
-| **ViT + LSTM (Multi-Track)** *(Track 1 + Forest)* | 5.70M | `0.08058` | **`0.0097` / `0.0108`** | **`0.2242`** | **`0.0387` / `0.0368`** | 44.0 FPS |
+| **ViT + LSTM (Multi-Track)** *(Track 1 + Forest)* | 5.70M | `0.08058` | **`0.0097` / `0.0108`** | `0.2242` | **`0.0387`** / `0.0368` | 44.0 FPS |
+| **ViT + LSTM (+ Switchback DAgger)** *(Fine-tuned)* | 5.70M | `0.09292` | `0.0129` / `0.0137` | **`0.2168`** | `0.0393` / **`0.0332`** | **95.3 FPS** |
 
-- **46% lower Forest MSE** (`0.17955 → 0.09727`) and **21% lower Forest MAE** (`0.2854 → 0.2242`) with one unified Multi-Track model, while also improving Track 1 MSE (`0.02846 → 0.02343`) and cutting Track 1 jitter to `0.0097`.
+- **49% lower Forest MSE** (`0.17955 → 0.09181`) and **24% lower Forest MAE** (`0.2854 → 0.2168`) after multi-track training + targeted switchback DAgger fine-tuning, while also improving Track 1 (`MSE 0.02156`, `MAE 0.0995`).
 - **29% lower validation MSE** for **ViT + LSTM** (`0.01296`) compared to single-frame ViT (`0.01834`) on Track 1's chronological holdout split.
 - **2×+ smoother steering**: Adding the LSTM over a 5-frame sliding window cuts frame-to-frame jitter from `0.0292 → 0.0141` (`0.0097` multi-track) on Track 1 and `0.0724 → 0.0387` on the held-out Forest track.
 - **Real-time capable**: Runs at **44–48 FPS** with mixed precision (`AMP`), comfortably above the Udacity simulator's 20 FPS telemetry rate.
