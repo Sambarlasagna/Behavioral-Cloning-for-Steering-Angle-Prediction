@@ -2,6 +2,9 @@
 
 End-to-end vision-based steering prediction comparing a **NVIDIA Behavioral Cloning CNN**, a **single-frame Vision Transformer (`vit_tiny_patch16_224`)**, and a **temporal ViT + LSTM** sequence model—evaluated on seen driving logs, an unseen Forest track, temporal smoothness (jitter/jerk), and real-time GPU latency.
 
+![Telemetry HUD and ViT Attention Demo](assets/demo_hud.gif)
+*Live comparison HUD on the unseen Forest track: Ground Truth (green), CNN v2 (red), ViT + LSTM (cyan), rolling steering trace, and ViT last-layer CLS self-attention heatmap.*
+
 ---
 
 ## Key Findings (RTX 3050 Laptop GPU)
