@@ -76,3 +76,11 @@ Start the Python Socket.IO server, then launch the Udacity Simulator in **Autono
 ```powershell
 python -u -m src.drive_sim --arch vit_lstm --target-speed 18
 ```
+
+### 4. Export to ONNX & Benchmark Inference
+Export `ViT + LSTM` to a standalone `21.90 MB` ONNX graph, verify numerical parity (`max diff = 1.79e-07`), and benchmark latency:
+```powershell
+python -u -m src.export_onnx --checkpoint models/vit_lstm_switchback.pth
+```
+- **PyTorch FP32 / AMP (RTX 3050 GPU):** `6.77 ms/frame` (**147.6 FPS**)
+- **ONNX Runtime (CPU only, no PyTorch):** `40.73 ms/frame` (**24.5 FPS**) — runs real-time (>20 FPS simulator rate) even without a GPU.
