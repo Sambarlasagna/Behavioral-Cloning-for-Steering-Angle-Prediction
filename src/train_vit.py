@@ -121,6 +121,7 @@ def main():
     parser.add_argument("--track-dirs", nargs="+", default=["track"])
     parser.add_argument("--forest-dir", default="track/forest")
     parser.add_argument("--min-speed", type=float, default=0.5)
+    parser.add_argument("--resume", default=None, help="Optional checkpoint path to fine-tune from")
     parser.add_argument("--save-path", default=None)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -161,9 +162,13 @@ def main():
     val_ds = ConcatDataset(val_datasets)
 
     if args.arch == "vit":
-        model = ViTSteering(backbone_name=args.backbone, pretrained=True).to(device)
+        model = ViTSteering(backbone_name=args.backbone, pretrained=not args.resume).to(device)
     else:
-        model = ViTLSTMSteering(backbone_name=args.backbone, pretrained=True).to(device)
+        model = ViTLSTMSteering(backbone_name=args.backbone, pretrained=not args.resume).to(device)
+
+    if args.resume:
+        model.load_state_dict(torch.load(args.resume, map_location=device, weights_only=True))
+        print(f"Resumed weights from {args.resume}", flush=True)
 
     print(f"Train samples: {len(train_ds)} | Val samples: {len(val_ds)} | Params: {sum(p.numel() for p in model.parameters()):,}", flush=True)
 
